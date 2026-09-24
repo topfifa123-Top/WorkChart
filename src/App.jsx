@@ -439,9 +439,9 @@ function SpecGroup({ label, prefix, form, set }) {
 function TaskModal({ task, users, tasks, currentUser, settings, onClose, onSave, onDelete, onAddComment, onToggleArchive, notify }) {
   const [form, setForm] = useState(
     task || {
-      title: "", description: "", project: "", status: "backlog", priority: "medium", assignee: "", dueDate: "",
+      title: "", description: "", project: "", status: "backlog", priority: "medium", assignee: "", assignee2: "", dueDate: "",
       ticket: nextTicket(tasks, "ticket", settings.ticketPrefix || "OPT"),
-      supportType: "", products: [], dueTime: "",
+      supportType: "", products: [], dueTime: "", locationLink: "",
       objName: "", objSize: "", objType: "", objColour: "", objMaterial: "", objReturn: "",
       mainPurpose: "", movingSpeed: "", fov: "", accuracy: "", background: "",
       cameraModel: "", cameraSpec: "", cameraOthers: "",
@@ -547,6 +547,10 @@ function TaskModal({ task, users, tasks, currentUser, settings, onClose, onSave,
 
   const submit = () => {
     if (!form.title.trim()) return;
+    if (form.supportType === "Onsite" && !form.locationLink.trim()) {
+      notify("Please add a Google Maps link for this Onsite visit", "error");
+      return;
+    }
     if (needsApproval || salesEditingExisting) { onSave({ ...form, status: "pending" }); return; }
     onSave(form);
   };
@@ -642,16 +646,27 @@ function TaskModal({ task, users, tasks, currentUser, settings, onClose, onSave,
         {form.supportType === "Onsite" && (
           <Field label="Time"><Input type="time" value={form.dueTime} onChange={(e) => set("dueTime", e.target.value)} /></Field>
         )}
+        {form.supportType === "Onsite" && (
+          <Field label={<span>Location — Google Maps link <span style={{ color: "var(--c-danger)" }}>*</span></span>}>
+            <Input value={form.locationLink} onChange={(e) => set("locationLink", e.target.value)} placeholder="https://maps.google.com/..." />
+          </Field>
+        )}
         {task?.id && (
-          <Field label="Assignee">
+          <Field label="Assignees">
             {canAssign ? (
-              <Select value={form.assignee} onChange={(e) => set("assignee", e.target.value)}>
-                <option value="">Unassigned</option>
-                {users.map((u) => <option key={u.id} value={u.name}>{u.name}</option>)}
-              </Select>
+              <div className="grid grid-cols-2 gap-2">
+                <Select value={form.assignee} onChange={(e) => set("assignee", e.target.value)}>
+                  <option value="">Unassigned</option>
+                  {users.filter((u) => u.name !== form.assignee2).map((u) => <option key={u.id} value={u.name}>{u.name}</option>)}
+                </Select>
+                <Select value={form.assignee2} onChange={(e) => set("assignee2", e.target.value)}>
+                  <option value="">(optional 2nd person)</option>
+                  {users.filter((u) => u.name !== form.assignee).map((u) => <option key={u.id} value={u.name}>{u.name}</option>)}
+                </Select>
+              </div>
             ) : (
               <div style={{ ...inputStyle, opacity: 0.7, cursor: "not-allowed" }}>
-                {form.assignee || "Unassigned"}
+                {[form.assignee, form.assignee2].filter(Boolean).join(", ") || "Unassigned"}
               </div>
             )}
           </Field>
@@ -872,6 +887,12 @@ function TaskCard({ task, onDragStart, onClick, canDecide, onApprove, onReject, 
           </div>
         )}
         {task.project && <div className="text-xs mb-1.5" style={{ color: "var(--c-text-dim)" }}>{task.project}</div>}
+        {task.supportType === "Onsite" && task.locationLink && (
+          <a href={task.locationLink} target="_blank" rel="noreferrer" onClick={(e) => e.stopPropagation()}
+            className="text-xs mb-1.5 flex items-center gap-1" style={{ color: "var(--c-info)" }}>
+            <Link2 size={11} /> Location
+          </a>
+        )}
         {sla && (
           <div className="mb-1.5">
             <Badge color={sla.level === "overdue" ? "var(--c-danger)" : sla.level === "warning" ? "var(--c-amber)" : "var(--c-info)"}>
@@ -880,7 +901,7 @@ function TaskCard({ task, onDragStart, onClick, canDecide, onApprove, onReject, 
           </div>
         )}
         <div className="flex items-center justify-between text-xs" style={{ color: overdue ? "var(--c-danger)" : "var(--c-text-dim)" }}>
-          <span>{task.assignee || "Unassigned"}</span>
+          <span>{[task.assignee, task.assignee2].filter(Boolean).join(", ") || "Unassigned"}</span>
           <span>{fmtDate(task.dueDate)}{task.supportType === "Onsite" && task.dueTime ? ` ${task.dueTime}` : ""}</span>
         </div>
       </div>
@@ -961,7 +982,7 @@ function TaskListView({ tasks, onOpen, onNew, currentUser, settings }) {
 
   const filtered = useMemo(() => {
     let list = tasks.filter((t) =>
-      (!search || `${t.title} ${t.project} ${t.assignee}`.toLowerCase().includes(search.toLowerCase())) &&
+      (!search || `${t.title} ${t.project} ${t.assignee} ${t.assignee2 || ""}`.toLowerCase().includes(search.toLowerCase())) &&
       (!statusF || t.status === statusF) &&
       (!prF || t.priority === prF) &&
       (!hideArchived || !t.archived)
@@ -979,7 +1000,7 @@ function TaskListView({ tasks, onOpen, onNew, currentUser, settings }) {
       Title: t.title,
       Status: STATUSES.find((s) => s.key === t.status)?.label || t.status,
       Priority: PRIORITIES.find((p) => p.key === t.priority)?.label || t.priority,
-      Assignee: t.assignee || "Unassigned",
+      Assignee: [t.assignee, t.assignee2].filter(Boolean).join(", ") || "Unassigned",
       "Due date": t.dueDate || "",
       Project: t.project || "",
       "Support type": t.supportType || "",
@@ -1049,7 +1070,7 @@ function TaskListView({ tasks, onOpen, onNew, currentUser, settings }) {
                     </div>
                   </td>
                   <td className="px-3 py-2.5"><Badge color={p?.color}>{p?.label}</Badge></td>
-                  <td className="px-3 py-2.5" style={{ color: "var(--c-text-dim)" }}>{t.assignee || "—"}</td>
+                  <td className="px-3 py-2.5" style={{ color: "var(--c-text-dim)" }}>{[t.assignee, t.assignee2].filter(Boolean).join(", ") || "—"}</td>
                   <td className="px-3 py-2.5" style={{ color: isOverdue(t) ? "var(--c-danger)" : "var(--c-text-dim)" }}>{fmtDate(t.dueDate)}</td>
                 </tr>
               );
@@ -1082,7 +1103,7 @@ function CalendarView({ tasks, users, onOpen, settings }) {
   while (cells.length % 7 !== 0) cells.push(null);
 
   const filteredTasks = useMemo(() => {
-    return userFilter ? tasks.filter((t) => t.assignee === userFilter) : tasks;
+    return userFilter ? tasks.filter((t) => t.assignee === userFilter || t.assignee2 === userFilter) : tasks;
   }, [tasks, userFilter]);
 
   const tasksByDay = useMemo(() => {
