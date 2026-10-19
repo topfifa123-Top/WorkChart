@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useCallback } from "react";
+import React, { useState, useEffect, useMemo, useCallback, useRef } from "react";
 import {
   LayoutDashboard, Trello, ListChecks, CalendarDays,
   Settings as SettingsIcon, LogOut, Plus, X, Search, ChevronLeft, ChevronRight,
@@ -160,14 +160,18 @@ async function loadCollection(key, settings) {
   }
 }
 
-async function saveCollection(key, data, settings) {
+async function saveCollection(key, data, settings, extra) {
   if (settings.useSheets && settings.sheetsUrl) {
     const res = await fetch(settings.sheetsUrl, {
       method: "POST",
       headers: { "Content-Type": "text/plain;charset=utf-8" },
-      body: JSON.stringify({ action: "save", key, data }),
+      body: JSON.stringify({ action: "save", key, data, ...(extra || {}) }),
     });
     if (!res.ok) throw new Error("Sheets save failed");
+    // Apps Script answers HTTP 200 even when the save itself failed, so the
+    // body has to be checked too — otherwise a failed save looks successful.
+    const json = await res.json();
+    if (json.error) throw new Error(json.error);
     return;
   }
   localStorage.setItem(`${APP_PREFIX}:${key}`, JSON.stringify(data));
@@ -183,6 +187,12 @@ async function loadSettings() {
 }
 async function saveSettings(s) {
   localStorage.setItem(`${APP_PREFIX}:settings`, JSON.stringify(s));
+  if (s.useSheets && s.sheetsUrl) {
+    // Everything except the connection itself is shared with the whole team,
+    // so every browser shows the same Kanban columns, products, SLA, etc.
+    const { useSheets, sheetsUrl, ...shared } = s;
+    await saveCollection("config", [{ id: "config", ...shared }], s);
+  }
 }
 
 // Session: which user is currently logged in on this browser. Personal to
@@ -454,6 +464,7 @@ function TaskModal({ task, users, tasks, currentUser, settings, onClose, onSave,
   const [showTech, setShowTech] = useState(false);
   const [pendingDone, setPendingDone] = useState(false);
   const [pendingResubmit, setPendingResubmit] = useState(false);
+  const [confirmingDelete, setConfirmingDelete] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [commentText, setCommentText] = useState("");
   const [linkName, setLinkName] = useState("");
@@ -547,7 +558,7 @@ function TaskModal({ task, users, tasks, currentUser, settings, onClose, onSave,
 
   const submit = () => {
     if (!form.title.trim()) return;
-    if (form.supportType === "Onsite" && !form.locationLink.trim()) {
+    if (form.supportType === "Onsite" && !(form.locationLink || "").trim()) {
       notify("Please add a Google Maps link for this Onsite visit", "error");
       return;
     }
@@ -778,7 +789,15 @@ function TaskModal({ task, users, tasks, currentUser, settings, onClose, onSave,
         <div className="flex items-center gap-2">
           {task?.id && (
             <>
-              <Button variant="danger" size="sm" onClick={() => onDelete(task.id)}><Trash2 size={14} /> Delete</Button>
+              {confirmingDelete ? (
+                <>
+                  <span className="text-xs" style={{ color: "var(--c-danger)" }}>Delete permanently?</span>
+                  <Button variant="danger" size="sm" onClick={() => onDelete(task.id)}>Yes, delete</Button>
+                  <Button variant="ghost" size="sm" onClick={() => setConfirmingDelete(false)}>No</Button>
+                </>
+              ) : (
+                <Button variant="danger" size="sm" onClick={() => setConfirmingDelete(true)}><Trash2 size={14} /> Delete</Button>
+              )}
               {canAssign && (
                 <Button variant="subtle" size="sm" onClick={() => onToggleArchive(task.id)}>
                   {task.archived ? "Unarchive" : "Archive"}
@@ -1218,6 +1237,11 @@ function SettingsView({ settings, setSettings, users, setUsers, currentUser, not
   const [reminderHour, setReminderHour] = useState(settings.reminderHour ?? 9);
   const [applyingSchedule, setApplyingSchedule] = useState(false);
   const canConfig = ["admin", "lead"].includes(currentUser.role);
+  const commitSettings = async (s) => {
+    setSettings(s);
+    try { await saveSettings(s); }
+    catch { notify("Saved on this device only — could not reach Google Sheets, so others won't see it", "error"); }
+  };
   const sheetsConnected = settings.useSheets && !!settings.sheetsUrl;
 
   const testConnection = async () => {
@@ -1236,8 +1260,7 @@ function SettingsView({ settings, setSettings, users, setUsers, currentUser, not
 
   const save = async () => {
     const s = { ...settings, useSheets, sheetsUrl: url.trim() };
-    await saveSettings(s);
-    setSettings(s);
+    await commitSettings(s);
     notify("Settings saved", "success");
   };
 
@@ -1251,16 +1274,14 @@ function SettingsView({ settings, setSettings, users, setUsers, currentUser, not
       uploadTimeoutSec: Number(cfgTimeout) || 180,
       idleTimeoutMin: Number(cfgIdle) || 60,
     };
-    await saveSettings(s);
-    setSettings(s);
+    await commitSettings(s);
     notify("App configuration saved", "success");
   };
 
   const persistColumns = async (list) => {
     setColumns(list);
     const s = { ...settings, kanbanColumns: list };
-    await saveSettings(s);
-    setSettings(s);
+    await commitSettings(s);
   };
   const addColumn = () => {
     if (!newColumnLabel.trim()) return;
@@ -1288,8 +1309,7 @@ function SettingsView({ settings, setSettings, users, setUsers, currentUser, not
   const persistSupportTypes = async (list) => {
     setSupportTypes(list);
     const s = { ...settings, supportTypes: list };
-    await saveSettings(s);
-    setSettings(s);
+    await commitSettings(s);
   };
   const addSupportType = () => {
     if (!newSupportType.trim() || supportTypes.includes(newSupportType.trim())) return;
@@ -1301,8 +1321,7 @@ function SettingsView({ settings, setSettings, users, setUsers, currentUser, not
   const persistCategories = async (list) => {
     setCategories(list);
     const s = { ...settings, productCategories: list };
-    await saveSettings(s);
-    setSettings(s);
+    await commitSettings(s);
   };
   const addCategory = () => persistCategories([...categories, { group: "New group", items: [] }]);
   const updateCategoryGroup = (idx, group) => persistCategories(categories.map((c, i) => (i === idx ? { ...c, group } : c)));
@@ -1324,8 +1343,7 @@ function SettingsView({ settings, setSettings, users, setUsers, currentUser, not
       const json = await res.json();
       if (json.ok) {
         const s = { ...settings, reminderDay: Number(reminderDay), reminderHour: Number(reminderHour) };
-        await saveSettings(s);
-        setSettings(s);
+        await commitSettings(s);
         notify("Reminder schedule updated", "success");
       } else {
         notify("Failed to update schedule — check the Apps Script is the latest version", "error");
@@ -1566,7 +1584,13 @@ export default function App() {
 
   useEffect(() => {
     (async () => {
-      const s = await loadSettings();
+      let s = await loadSettings();
+      if (s.useSheets && s.sheetsUrl) {
+        try {
+          const cfg = await loadCollection("config", s);
+          if (cfg[0]) { const { id, ...shared } = cfg[0]; s = { ...s, ...shared }; }
+        } catch { /* fall back to this device's copy */ }
+      }
       setSettings(s);
       let loadedUsers = DEFAULT_USERS;
       try {
@@ -1620,13 +1644,42 @@ export default function App() {
     };
   }, [currentUser, notify, settings.idleTimeoutMin]);
 
-  const persist = async (key, data) => {
-    try { await saveCollection(key, data, settings); }
-    catch { notify("Failed to save data", "error"); }
+  const pendingSaves = useRef(0);
+  const persist = async (key, data, extra) => {
+    pendingSaves.current += 1;
+    try { await saveCollection(key, data, settings, extra); }
+    catch { notify("Failed to save — this change was NOT stored. Please try again.", "error"); }
+    finally { pendingSaves.current -= 1; }
   };
 
   const updateUsers = (list) => { setUsers(list); persist("users", list); };
-  const updateTasks = (list) => { setTasks(list); persist("tasks", list); };
+  const updateTasks = (list) => {
+    // Stamp changed tasks so the server can keep the newest copy, and tell it
+    // which tasks were deliberately deleted (everything else it keeps).
+    const stamp = Date.now();
+    const prevById = {};
+    tasks.forEach((t) => { prevById[t.id] = t; });
+    const stamped = list.map((t) => (prevById[t.id] === t ? t : { ...t, updatedAt: stamp }));
+    const keptIds = new Set(stamped.map((t) => t.id));
+    const deletedIds = tasks.filter((t) => !keptIds.has(t.id)).map((t) => t.id);
+    setTasks(stamped);
+    persist("tasks", stamped, { deletedIds });
+  };
+
+  // Pick up tasks other people created while this tab was in the background.
+  useEffect(() => {
+    if (!currentUser || !(settings.useSheets && settings.sheetsUrl)) return;
+    const refresh = async () => {
+      if (document.visibilityState !== "visible" || taskModal !== null || pendingSaves.current > 0) return;
+      try { setTasks(await loadCollection("tasks", settings)); } catch { /* keep what's on screen */ }
+    };
+    document.addEventListener("visibilitychange", refresh);
+    window.addEventListener("focus", refresh);
+    return () => {
+      document.removeEventListener("visibilitychange", refresh);
+      window.removeEventListener("focus", refresh);
+    };
+  }, [currentUser, settings, taskModal]);
 
   const saveTask = (form) => {
     if (form.id) {
