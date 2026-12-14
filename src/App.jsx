@@ -62,7 +62,41 @@ const DEFAULT_PRODUCT_CATEGORIES = [
   { group: "Hardware", items: ["Smart Cameras", "Industrial Cameras", "Smart Code Readers", "3D Cameras", "Industrial Lenses", "Standard Light Source", "Light Source Controller", "Measurement Systems"] },
 ];
 
-const DEFAULT_SUPPORT_TYPES = ["Onsite", "Training", "Test Report", "Collect image"];
+const DEFAULT_SUPPORT_TYPES = ["Onsite", "Office", "Training", "Test Report", "Collect image"];
+
+// Support types that are scheduled at a specific time of day (start–end).
+const TIMED_TYPES = ["Onsite", "Training"];
+
+function timeLabel(task) {
+  if (!TIMED_TYPES.includes(task.supportType) || !task.dueTime) return "";
+  return task.endTime ? `${task.dueTime}–${task.endTime}` : task.dueTime;
+}
+
+// Onsite / Training can run for several days starting on the due date.
+function taskDays(task) {
+  if (!TIMED_TYPES.includes(task.supportType)) return 1;
+  return Math.min(60, Math.max(1, parseInt(task.days, 10) || 1));
+}
+
+function addDaysStr(dateStr, n) {
+  const d = new Date(dateStr + "T00:00:00");
+  d.setDate(d.getDate() + n);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+
+// 1-based day number of `task` on calendar date `dateStr`.
+function dayNumber(task, dateStr) {
+  return Math.round((new Date(dateStr + "T00:00:00") - new Date(task.dueDate + "T00:00:00")) / 86400000) + 1;
+}
+
+// "Aug 11, 2026" for a single day, "Aug 11 → Aug 13 (3d)" for a multi-day task.
+function dateLabel(task) {
+  if (!task.dueDate) return "—";
+  const n = taskDays(task);
+  if (n <= 1) return fmtDate(task.dueDate);
+  const short = (s) => new Date(s + "T00:00:00").toLocaleDateString("en-US", { day: "2-digit", month: "short" });
+  return `${short(task.dueDate)} → ${short(addDaysStr(task.dueDate, n - 1))} (${n}d)`;
+}
 
 function slugifyKey(label, existingKeys) {
   let base = label.toLowerCase().replace(/[^a-z0-9]+/g, "").slice(0, 20) || "column";
@@ -116,7 +150,7 @@ function fmtDate(d) {
 function isOverdue(task) {
   if (!task.dueDate || task.status === "done") return false;
   const today = new Date(); today.setHours(0, 0, 0, 0);
-  return new Date(task.dueDate + "T00:00:00") < today;
+  return new Date(addDaysStr(task.dueDate, taskDays(task) - 1) + "T00:00:00") < today;
 }
 
 function slaInfo(task, minDays, maxDays) {
@@ -451,7 +485,7 @@ function TaskModal({ task, users, tasks, currentUser, settings, onClose, onSave,
     task || {
       title: "", description: "", project: "", status: "backlog", priority: "medium", assignee: "", assignee2: "", dueDate: "",
       ticket: nextTicket(tasks, "ticket", settings.ticketPrefix || "OPT"),
-      supportType: "", products: [], dueTime: "", locationLink: "",
+      supportType: "", products: [], dueTime: "", endTime: "", days: 1, locationLink: "",
       objName: "", objSize: "", objType: "", objColour: "", objMaterial: "", objReturn: "",
       mainPurpose: "", movingSpeed: "", fov: "", accuracy: "", background: "",
       cameraModel: "", cameraSpec: "", cameraOthers: "",
@@ -558,16 +592,37 @@ function TaskModal({ task, users, tasks, currentUser, settings, onClose, onSave,
 
   const submit = () => {
     if (!form.title.trim()) return;
+    if (TIMED_TYPES.includes(form.supportType) && form.endTime && !form.dueTime) {
+      notify("Please set a start time as well as the end time", "error");
+      return;
+    }
+    if (TIMED_TYPES.includes(form.supportType) && form.dueTime && form.endTime && form.endTime <= form.dueTime) {
+      notify("End time must be later than the start time", "error");
+      return;
+    }
     if (form.supportType === "Onsite" && !(form.locationLink || "").trim()) {
       notify("Please add a Google Maps link for this Onsite visit", "error");
       return;
     }
-    if (needsApproval || salesEditingExisting) { onSave({ ...form, status: "pending" }); return; }
-    onSave(form);
+    if (TIMED_TYPES.includes(form.supportType)) {
+      const n = parseInt(form.days, 10);
+      if (!n || n < 1 || n > 60) {
+        notify("Number of days must be between 1 and 60", "error");
+        return;
+      }
+    }
+    const clean = TIMED_TYPES.includes(form.supportType) ? { ...form, days: parseInt(form.days, 10) } : form;
+    if (needsApproval || salesEditingExisting) { onSave({ ...clean, status: "pending" }); return; }
+    onSave(clean);
   };
 
   return (
     <Modal title={task?.id ? `Edit task ${task.ticket || ""}` : `New task (${form.ticket})`} onClose={onClose} wide>
+      {task?.id && task.createdBy && (
+        <div className="text-xs mb-3" style={{ color: "var(--c-text-dim)" }}>
+          Opened by <b style={{ color: "var(--c-text)" }}>{task.createdBy}</b>{task.createdAt ? ` · ${fmtDate(task.createdAt.slice(0, 10))}` : ""}
+        </div>
+      )}
       {task?.id && task.archived && (
         <div className="mb-4 p-3 rounded-lg text-xs" style={{ background: "var(--c-surface-2)", border: "1px solid var(--c-border)", color: "var(--c-text-dim)" }}>
           This task is archived — hidden from the Kanban Board. Click "Unarchive" below to bring it back.
@@ -654,8 +709,19 @@ function TaskModal({ task, users, tasks, currentUser, settings, onClose, onSave,
           </Select>
         </Field>
         <Field label="Due date"><Input type="date" value={form.dueDate} onChange={(e) => set("dueDate", e.target.value)} /></Field>
-        {form.supportType === "Onsite" && (
-          <Field label="Time"><Input type="time" value={form.dueTime} onChange={(e) => set("dueTime", e.target.value)} /></Field>
+        {TIMED_TYPES.includes(form.supportType) && (
+          <>
+            <Field label="Start time"><Input type="time" value={form.dueTime || ""} onChange={(e) => set("dueTime", e.target.value)} /></Field>
+            <Field label="End time"><Input type="time" value={form.endTime || ""} onChange={(e) => set("endTime", e.target.value)} /></Field>
+            <Field label="Number of days">
+              <Input type="number" min="1" max="60" value={form.days || 1} onChange={(e) => set("days", e.target.value)} />
+              {form.dueDate && taskDays(form) > 1 && (
+                <p className="text-xs mt-1" style={{ color: "var(--c-text-dim)" }}>
+                  Runs {fmtDate(form.dueDate)} → {fmtDate(addDaysStr(form.dueDate, taskDays(form) - 1))}
+                </p>
+              )}
+            </Field>
+          </>
         )}
         {form.supportType === "Onsite" && (
           <Field label={<span>Location — Google Maps link <span style={{ color: "var(--c-danger)" }}>*</span></span>}>
@@ -906,6 +972,11 @@ function TaskCard({ task, onDragStart, onClick, canDecide, onApprove, onReject, 
           </div>
         )}
         {task.project && <div className="text-xs mb-1.5" style={{ color: "var(--c-text-dim)" }}>{task.project}</div>}
+        {task.createdBy && (
+          <div className="text-xs mb-1.5 flex items-center gap-1" style={{ color: "var(--c-text-dim)" }}>
+            <Users size={11} /> Opened by <span style={{ color: "var(--c-text)" }}>{task.createdBy}</span>
+          </div>
+        )}
         {task.supportType === "Onsite" && task.locationLink && (
           <a href={task.locationLink} target="_blank" rel="noreferrer" onClick={(e) => e.stopPropagation()}
             className="text-xs mb-1.5 flex items-center gap-1" style={{ color: "var(--c-info)" }}>
@@ -921,7 +992,7 @@ function TaskCard({ task, onDragStart, onClick, canDecide, onApprove, onReject, 
         )}
         <div className="flex items-center justify-between text-xs" style={{ color: overdue ? "var(--c-danger)" : "var(--c-text-dim)" }}>
           <span>{[task.assignee, task.assignee2].filter(Boolean).join(", ") || "Unassigned"}</span>
-          <span>{fmtDate(task.dueDate)}{task.supportType === "Onsite" && task.dueTime ? ` ${task.dueTime}` : ""}</span>
+          <span>{dateLabel(task)}{timeLabel(task) ? ` ${timeLabel(task)}` : ""}</span>
         </div>
       </div>
       {isPending && canDecide && (
@@ -1001,7 +1072,7 @@ function TaskListView({ tasks, onOpen, onNew, currentUser, settings }) {
 
   const filtered = useMemo(() => {
     let list = tasks.filter((t) =>
-      (!search || `${t.title} ${t.project} ${t.assignee} ${t.assignee2 || ""}`.toLowerCase().includes(search.toLowerCase())) &&
+      (!search || `${t.title} ${t.project} ${t.assignee} ${t.assignee2 || ""} ${t.createdBy || ""}`.toLowerCase().includes(search.toLowerCase())) &&
       (!statusF || t.status === statusF) &&
       (!prF || t.priority === prF) &&
       (!hideArchived || !t.archived)
@@ -1019,8 +1090,10 @@ function TaskListView({ tasks, onOpen, onNew, currentUser, settings }) {
       Title: t.title,
       Status: STATUSES.find((s) => s.key === t.status)?.label || t.status,
       Priority: PRIORITIES.find((p) => p.key === t.priority)?.label || t.priority,
+      "Opened by": t.createdBy || "",
       Assignee: [t.assignee, t.assignee2].filter(Boolean).join(", ") || "Unassigned",
       "Due date": t.dueDate || "",
+      Days: taskDays(t),
       Project: t.project || "",
       "Support type": t.supportType || "",
       Products: (t.products || []).join(", "),
@@ -1069,6 +1142,7 @@ function TaskListView({ tasks, onOpen, onNew, currentUser, settings }) {
               <Th k="title">Task</Th>
               <Th k="status">Status</Th>
               <Th k="priority">Priority</Th>
+              <Th k="createdBy">Opened by</Th>
               <Th k="assignee">Assignee</Th>
               <Th k="dueDate">Due date</Th>
             </tr>
@@ -1089,13 +1163,14 @@ function TaskListView({ tasks, onOpen, onNew, currentUser, settings }) {
                     </div>
                   </td>
                   <td className="px-3 py-2.5"><Badge color={p?.color}>{p?.label}</Badge></td>
+                  <td className="px-3 py-2.5" style={{ color: "var(--c-text-dim)" }}>{t.createdBy || "—"}</td>
                   <td className="px-3 py-2.5" style={{ color: "var(--c-text-dim)" }}>{[t.assignee, t.assignee2].filter(Boolean).join(", ") || "—"}</td>
-                  <td className="px-3 py-2.5" style={{ color: isOverdue(t) ? "var(--c-danger)" : "var(--c-text-dim)" }}>{fmtDate(t.dueDate)}</td>
+                  <td className="px-3 py-2.5" style={{ color: isOverdue(t) ? "var(--c-danger)" : "var(--c-text-dim)" }}>{dateLabel(t)}</td>
                 </tr>
               );
             })}
             {filtered.length === 0 && (
-              <tr><td colSpan={6} className="text-center py-10" style={{ color: "var(--c-text-dim)" }}>No tasks found</td></tr>
+              <tr><td colSpan={7} className="text-center py-10" style={{ color: "var(--c-text-dim)" }}>No tasks found</td></tr>
             )}
           </tbody>
         </table>
@@ -1127,7 +1202,13 @@ function CalendarView({ tasks, users, onOpen, settings }) {
 
   const tasksByDay = useMemo(() => {
     const map = {};
-    filteredTasks.forEach((t) => { if (t.dueDate) (map[t.dueDate] = map[t.dueDate] || []).push(t); });
+    filteredTasks.forEach((t) => {
+      if (!t.dueDate) return;
+      for (let i = 0; i < taskDays(t); i++) {
+        const key = addDaysStr(t.dueDate, i);
+        (map[key] = map[key] || []).push(t);
+      }
+    });
     return map;
   }, [filteredTasks]);
 
@@ -1171,7 +1252,7 @@ function CalendarView({ tasks, users, onOpen, settings }) {
                       return (
                         <div key={t.id} onClick={() => onOpen(t)} className="text-[11px] px-1.5 py-0.5 rounded truncate cursor-pointer"
                           style={{ background: `color-mix(in srgb, ${s?.color} 18%, transparent)`, color: s?.color }}>
-                          {t.supportType === "Onsite" && t.dueTime ? `${t.dueTime} ` : ""}{t.title}
+                          {taskDays(t) > 1 ? `[${dayNumber(t, dateStr)}/${taskDays(t)}] ` : ""}{timeLabel(t) ? `${timeLabel(t)} ` : ""}{t.title}
                         </div>
                       );
                     })}
