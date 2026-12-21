@@ -65,7 +65,7 @@ const DEFAULT_PRODUCT_CATEGORIES = [
 const DEFAULT_SUPPORT_TYPES = ["Onsite", "Office", "Training", "Test Report", "Collect image"];
 
 // Support types that are scheduled at a specific time of day (start–end).
-const TIMED_TYPES = ["Onsite", "Training"];
+const TIMED_TYPES = ["Onsite", "Office", "Training"];
 
 function timeLabel(task) {
   if (!TIMED_TYPES.includes(task.supportType) || !task.dueTime) return "";
@@ -116,12 +116,31 @@ const COLUMN_COLOR_OPTIONS = [
 ];
 
 
-const ROLES = [
-  { key: "admin", label: "Admin" },
-  { key: "sales", label: "Sales" },
-  { key: "lead", label: "Technical Leader" },
+const PERMISSIONS = [
+  { key: "approve", label: "Approve / reject requests" },
+  { key: "assign", label: "Assign tasks" },
+  { key: "export", label: "Export to Excel" },
+  { key: "settings", label: "Access Settings" },
+];
+const DEFAULT_ROLES = [
+  { key: "admin", label: "Admin", locked: true, approve: true, assign: true, export: true, settings: true },
+  { key: "sales", label: "Sales", needsApproval: true },
+  { key: "lead", label: "Technical Leader", approve: true, assign: true, export: true, settings: true, emailRequests: true, emailWeekly: true },
   { key: "member", label: "Technical" },
 ];
+const getRoles = (settings) => (settings && settings.roles && settings.roles.length ? settings.roles : DEFAULT_ROLES);
+const roleLabel = (settings, key) => (getRoles(settings).find((r) => r.key === key) || {}).label || key;
+const can = (user, perm, settings) => {
+  if (!user) return false;
+  if (user.role === "admin") return true;
+  const r = getRoles(settings).find((x) => x.key === user.role);
+  return !!(r && r[perm]);
+};
+const needsApprovalRole = (user, settings) => {
+  if (!user || user.role === "admin") return false;
+  const r = getRoles(settings).find((x) => x.key === user.role);
+  return !!(r && r.needsApproval);
+};
 
 const DEFAULT_USERS = [
   { id: "u1", username: "admin", password: "admin123", name: "Admin", role: "admin", email: "admin@example.com" },
@@ -439,7 +458,7 @@ function Sidebar({ page, setPage, pendingCount, connected, mobileOpen, onClose, 
   );
 }
 
-function Topbar({ title, user, onLogout, onMenuClick, onOpenAccount }) {
+function Topbar({ title, user, roleName, onLogout, onMenuClick, onOpenAccount }) {
   return (
     <div className="flex items-center justify-between px-4 sm:px-5 md:px-8 py-4" style={{ borderBottom: "1px solid var(--c-border)" }}>
       <div className="flex items-center gap-3 min-w-0">
@@ -451,7 +470,7 @@ function Topbar({ title, user, onLogout, onMenuClick, onOpenAccount }) {
       <div className="flex items-center gap-3 shrink-0">
         <div className="text-right hidden sm:block">
           <div className="text-sm font-medium">{user.name}</div>
-          <div className="text-xs" style={{ color: "var(--c-text-dim)" }}>{ROLES.find((r) => r.key === user.role)?.label}</div>
+          <div className="text-xs" style={{ color: "var(--c-text-dim)" }}>{roleName}</div>
         </div>
         <button onClick={onOpenAccount} title="My Account" className="w-8 h-8 rounded-full flex items-center justify-center text-sm font-semibold"
           style={{ background: "var(--c-surface-2)", border: "1px solid var(--c-border)" }}>
@@ -504,13 +523,13 @@ function TaskModal({ task, users, tasks, currentUser, settings, onClose, onSave,
   const [linkName, setLinkName] = useState("");
   const [linkUrl, setLinkUrl] = useState("");
   const set = (k, v) => setForm((f) => ({ ...f, [k]: v }));
-  const canAssign = currentUser.role === "lead" || currentUser.role === "admin";
-  const needsApproval = !task?.id && currentUser.role === "sales";
+  const canAssign = can(currentUser, "assign", settings);
+  const needsApproval = !task?.id && needsApprovalRole(currentUser, settings);
   const isRejected = !!(task?.id && task.rejected);
   const STATUSES = getStatuses(settings);
   const PRODUCT_CATEGORIES = settings.productCategories || DEFAULT_PRODUCT_CATEGORIES;
   const SUPPORT_TYPES = settings.supportTypes || DEFAULT_SUPPORT_TYPES;
-  const salesEditingExisting = !!(task?.id && currentUser.role === "sales" && !isRejected);
+  const salesEditingExisting = !!(task?.id && needsApprovalRole(currentUser, settings) && !isRejected);
   const sheetsConnected = settings.useSheets && !!settings.sheetsUrl;
 
   const handleFileUpload = async (e) => {
@@ -1068,7 +1087,7 @@ function TaskListView({ tasks, onOpen, onNew, currentUser, settings }) {
   const [hideArchived, setHideArchived] = useState(false);
   const [sortKey, setSortKey] = useState("dueDate");
   const [sortDir, setSortDir] = useState(1);
-  const canExport = ["lead", "admin"].includes(currentUser.role);
+  const canExport = can(currentUser, "export", settings);
 
   const filtered = useMemo(() => {
     let list = tasks.filter((t) =>
@@ -1272,7 +1291,7 @@ function CalendarView({ tasks, users, onOpen, settings }) {
 /* Settings                                                                */
 /* ---------------------------------------------------------------------- */
 
-function AccountModal({ currentUser, onClose, onSave, notify }) {
+function AccountModal({ currentUser, roleName, onClose, onSave, notify }) {
   const [name, setName] = useState(currentUser.name);
   const [email, setEmail] = useState(currentUser.email || "");
   const [password, setPassword] = useState("");
@@ -1285,7 +1304,7 @@ function AccountModal({ currentUser, onClose, onSave, notify }) {
   return (
     <Modal title="My Account" onClose={onClose}>
       <Field label="Username"><div style={{ ...inputStyle, opacity: 0.7 }}>{currentUser.username}</div></Field>
-      <Field label="Role"><div style={{ ...inputStyle, opacity: 0.7 }}>{ROLES.find((r) => r.key === currentUser.role)?.label}</div></Field>
+      <Field label="Role"><div style={{ ...inputStyle, opacity: 0.7 }}>{roleName}</div></Field>
       <Field label="Name"><Input value={name} onChange={(e) => setName(e.target.value)} /></Field>
       <Field label="Email"><Input type="email" value={email} onChange={(e) => setEmail(e.target.value)} /></Field>
       <Field label="New password"><Input type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="Leave blank to keep current password" /></Field>
@@ -1317,7 +1336,24 @@ function SettingsView({ settings, setSettings, users, setUsers, currentUser, not
   const [reminderDay, setReminderDay] = useState(settings.reminderDay ?? 1);
   const [reminderHour, setReminderHour] = useState(settings.reminderHour ?? 9);
   const [applyingSchedule, setApplyingSchedule] = useState(false);
-  const canConfig = ["admin", "lead"].includes(currentUser.role);
+  const canConfig = can(currentUser, "settings", settings);
+  const [roles, setRoles] = useState(settings.roles || DEFAULT_ROLES);
+  const roleList = getRoles({ roles });
+  const persistRoles = (next) => { setRoles(next); commitSettings({ ...settings, roles: next }); };
+  const updateRole = (key, patch) => setRoles(roles.map((x) => (x.key === key ? { ...x, ...patch } : x)));
+  const commitRoles = () => persistRoles(roles);
+  const toggleRole = (key, patch) => persistRoles(roles.map((x) => (x.key === key ? { ...x, ...patch } : x)));
+  const [newRoleName, setNewRoleName] = useState("");
+  const addRole = () => {
+    const name = newRoleName.trim(); if (!name) return;
+    let key = slugifyKey(name) || "role"; while (roles.some((x) => x.key === key)) key += "_";
+    persistRoles([...roles, { key, label: name }]); setNewRoleName("");
+  };
+  const removeRole = (key) => {
+    if (key === "admin") return;
+    if (users.some((u) => u.role === key)) { notify("Move its members to another role first", "error"); return; }
+    persistRoles(roles.filter((x) => x.key !== key));
+  };
   const commitSettings = async (s) => {
     setSettings(s);
     try { await saveSettings(s); }
@@ -1602,6 +1638,37 @@ function SettingsView({ settings, setSettings, users, setUsers, currentUser, not
 
       {currentUser.role === "admin" && (
         <div className="rounded-xl p-5" style={{ background: "var(--c-surface)", border: "1px solid var(--c-border)" }}>
+          <h3 className="font-semibold mb-1 flex items-center gap-2"><Users size={16} /> Roles &amp; Email Triggers</h3>
+          <p className="text-xs mb-3" style={{ color: "var(--c-text-dim)" }}>Rename roles, choose what each can do, and which roles receive emails. Admin always has full access.</p>
+          <div className="space-y-3 mb-3">
+            {roles.map((rl) => (
+              <div key={rl.key} className="rounded-lg p-3" style={{ background: "var(--c-surface-2)" }}>
+                <div className="flex items-center gap-2 mb-2">
+                  <Input value={rl.label} disabled={rl.key === "admin"} onChange={(e) => updateRole(rl.key, { label: e.target.value })} onBlur={commitRoles} />
+                  {rl.key !== "admin" && <button onClick={() => removeRole(rl.key)} title="Delete role" style={{ color: "var(--c-danger)" }}><Trash2 size={14} /></button>}
+                </div>
+                {rl.key === "admin" ? <p className="text-xs" style={{ color: "var(--c-text-dim)" }}>Full access (locked)</p> : (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-1 text-sm">
+                    {PERMISSIONS.map((pm) => (
+                      <label key={pm.key} className="flex items-center gap-2"><input type="checkbox" checked={!!rl[pm.key]} onChange={(e) => toggleRole(rl.key, { [pm.key]: e.target.checked })} /> {pm.label}</label>
+                    ))}
+                    <label className="flex items-center gap-2"><input type="checkbox" checked={!!rl.needsApproval} onChange={(e) => toggleRole(rl.key, { needsApproval: e.target.checked })} /> Their requests need approval</label>
+                    <label className="flex items-center gap-2"><input type="checkbox" checked={!!rl.emailRequests} onChange={(e) => toggleRole(rl.key, { emailRequests: e.target.checked })} /> Email: new / resubmitted requests</label>
+                    <label className="flex items-center gap-2"><input type="checkbox" checked={!!rl.emailWeekly} onChange={(e) => toggleRole(rl.key, { emailWeekly: e.target.checked })} /> Email: weekly team summary</label>
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+          <div className="flex gap-2">
+            <Input placeholder="New role name" value={newRoleName} onChange={(e) => setNewRoleName(e.target.value)} />
+            <Button size="sm" onClick={addRole}><Plus size={14} /> Add role</Button>
+          </div>
+        </div>
+      )}
+
+      {currentUser.role === "admin" && (
+        <div className="rounded-xl p-5" style={{ background: "var(--c-surface)", border: "1px solid var(--c-border)" }}>
           <h3 className="font-semibold mb-3 flex items-center gap-2"><Users size={16} /> Team members</h3>
           <div className="space-y-2 mb-4">
             {users.map((u) => (
@@ -1611,7 +1678,7 @@ function SettingsView({ settings, setSettings, users, setUsers, currentUser, not
                   {u.email && <div className="text-xs" style={{ color: "var(--c-text-dim)" }}>{u.email}</div>}
                 </div>
                 <div className="flex items-center gap-2 shrink-0">
-                  <Badge color="var(--c-info)">{ROLES.find((r) => r.key === u.role)?.label}</Badge>
+                  <Badge color="var(--c-info)">{roleLabel({ roles }, u.role)}</Badge>
                   <button onClick={() => startEdit(u)} title="Edit" style={{ color: "var(--c-text-dim)" }}><Pencil size={14} /></button>
                   <button onClick={() => deleteUser(u.id)} title="Delete" style={{ color: "var(--c-danger)" }}><Trash2 size={14} /></button>
                 </div>
@@ -1627,7 +1694,7 @@ function SettingsView({ settings, setSettings, users, setUsers, currentUser, not
             <Input placeholder="username" value={newUser.username} onChange={(e) => setNewUser({ ...newUser, username: e.target.value })} />
             <Input placeholder="password" value={newUser.password} onChange={(e) => setNewUser({ ...newUser, password: e.target.value })} />
             <Select value={newUser.role} onChange={(e) => setNewUser({ ...newUser, role: e.target.value })}>
-              {ROLES.map((r) => <option key={r.key} value={r.key}>{r.label}</option>)}
+              {roleList.map((r) => <option key={r.key} value={r.key}>{r.label}</option>)}
             </Select>
           </div>
           <div className="flex gap-2 mt-3">
@@ -1796,7 +1863,7 @@ export default function App() {
   };
 
   const pendingCount = tasks.filter((t) => t.status === "pending").length;
-  const canDecide = ["lead", "admin"].includes(currentUser?.role);
+  const canDecide = can(currentUser, "approve", settings);
 
   const pageTitles = {
     dashboard: "Dashboard", board: "Kanban Board", tasks: "Task List",
@@ -1818,9 +1885,9 @@ export default function App() {
   return (
     <div className="min-h-screen flex" style={{ background: "var(--c-bg)", color: "var(--c-text)" }}>
       <GlobalStyle />
-      <Sidebar page={page} setPage={setPage} pendingCount={pendingCount} connected={settings.useSheets && !!settings.sheetsUrl} mobileOpen={mobileNavOpen} onClose={() => setMobileNavOpen(false)} canSeeSettings={["admin", "lead"].includes(currentUser.role)} />
+      <Sidebar page={page} setPage={setPage} pendingCount={pendingCount} connected={settings.useSheets && !!settings.sheetsUrl} mobileOpen={mobileNavOpen} onClose={() => setMobileNavOpen(false)} canSeeSettings={can(currentUser, "settings", settings)} />
       <div className="flex-1 min-w-0 flex flex-col">
-        <Topbar title={pageTitles[page]} user={currentUser} onLogout={handleLogout} onMenuClick={() => setMobileNavOpen(true)} onOpenAccount={() => setAccountModalOpen(true)} />
+        <Topbar title={pageTitles[page]} user={currentUser} roleName={roleLabel(settings, currentUser.role)} onLogout={handleLogout} onMenuClick={() => setMobileNavOpen(true)} onOpenAccount={() => setAccountModalOpen(true)} />
         <div className="flex-1 overflow-y-auto">
           {page === "dashboard" && <DashboardView tasks={tasks} settings={settings} />}
           {page === "board" && (
@@ -1841,6 +1908,7 @@ export default function App() {
       {accountModalOpen && (
         <AccountModal
           currentUser={currentUser}
+          roleName={roleLabel(settings, currentUser.role)}
           notify={notify}
           onClose={() => setAccountModalOpen(false)}
           onSave={(updated) => {
