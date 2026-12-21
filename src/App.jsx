@@ -1346,7 +1346,7 @@ function SettingsView({ settings, setSettings, users, setUsers, currentUser, not
   const [newRoleName, setNewRoleName] = useState("");
   const addRole = () => {
     const name = newRoleName.trim(); if (!name) return;
-    let key = slugifyKey(name) || "role"; while (roles.some((x) => x.key === key)) key += "_";
+    const key = slugifyKey(name, roles.map((x) => x.key)).replace(/^column/, "role");
     persistRoles([...roles, { key, label: name }]); setNewRoleName("");
   };
   const removeRole = (key) => {
